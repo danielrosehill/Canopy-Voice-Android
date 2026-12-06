@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17: per-app "Local network" grant, needed to reach a server on the home network (e.g. Pixel 11). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Wake word: a microphone foreground service with a status notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -43,6 +45,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.VOICE_COMMAND" />
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- Setup link: yossi://setup?server=...&fallback=...&token=...&name=... (confirmed in the app first). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="yossi" android:host="setup" />
             </intent-filter>
         </activity>
 

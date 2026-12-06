@@ -50,15 +50,30 @@ object Assistant {
     private var player: MediaPlayer? = null
     private var recorder: Recorder? = null
 
-    // Follow-ups: the server keeps a conversation for session_ttl_s (180 s by default); stay under it.
+    /** Who the server says the token belongs to, for the header ("Hannah"); empty until learned. */
+    val speaker = MutableStateFlow("")
+
+    /**
+     * Sessions: a conversation lasts while turns keep coming. After [idleMs] without one (Settings, default 5 min)
+     * the next turn starts a fresh conversation and the old thread is cleared, so a one-off instruction an hour
+     * later doesn't land in the middle of an old exchange. The server keeps conversations for its session_ttl_s,
+     * which must be at least as long (the household server runs 1800 s).
+     */
     private var conversationId: String? = null
-    private var conversationAt = 0L
-    private const val TTL_MS = 170_000L
+    private var lastTurnAt = 0L
+    @Volatile private var idleMs = 5 * 60_000L
 
     fun syncPaused(context: Context) {
         val settings = Settings(context)
         paused.value = settings.listeningPaused
         wakeEnabled.value = settings.wakeWordEnabled
+        speaker.value = settings.speakerName
+        idleMs = settings.sessionMinutes * 60_000L
+    }
+
+    fun setSessionMinutes(context: Context, minutes: Int) {
+        Settings(context).sessionMinutes = minutes
+        idleMs = minutes * 60_000L
     }
 
     /** Wake word on/off alone: listening on open, after questions, Talk and the widget are untouched. */
@@ -91,13 +106,14 @@ object Assistant {
         runCatching { TileService.requestListeningState(app, ComponentName(app, ListeningTileService::class.java)) }
     }
 
-    fun currentConversation(): String? =
-        conversationId?.takeIf { System.currentTimeMillis() - conversationAt < TTL_MS }
+    private fun stale(): Boolean = System.currentTimeMillis() - lastTurnAt >= idleMs
 
-    fun newConversation() { conversationId = null; thread.value = emptyList() }
+    fun currentConversation(): String? = conversationId?.takeIf { !stale() }
 
-    /** The server has forgotten an expired conversation, so don't show it as if it were still going. */
-    fun dropExpiredThread() { if (currentConversation() == null) thread.value = emptyList() }
+    fun newConversation() { conversationId = null; lastTurnAt = 0L; thread.value = emptyList(); error.value = "" }
+
+    /** An idle conversation is over: clear it so the screen doesn't show it as if it were still going. */
+    fun dropExpiredThread() { if (phase.value == Phase.Idle && thread.value.isNotEmpty() && stale()) newConversation() }
 
     private fun say(fromUser: Boolean, text: String) {
         if (text.isNotBlank()) thread.value = thread.value + ChatMessage(fromUser, text.trim())
@@ -138,7 +154,7 @@ object Assistant {
             if (audio == null) { phase.value = Phase.Idle; return@launch }
             phase.value = Phase.Thinking
             val client = settings.client()
-            handle(app, settings, runCatching { withContext(Dispatchers.IO) { client.audioTurn(audio, currentConversation()) } })
+            handle(app, settings, client, runCatching { withContext(Dispatchers.IO) { client.audioTurn(audio, currentConversation()) } })
         }
     }
 
@@ -153,24 +169,37 @@ object Assistant {
         phase.value = Phase.Thinking
         job = scope.launch {
             val client = settings.client()
-            handle(app, settings, runCatching { withContext(Dispatchers.IO) { client.textTurn(text, currentConversation()) } }, typed = true)
+            handle(app, settings, client, runCatching { withContext(Dispatchers.IO) { client.textTurn(text, currentConversation()) } }, typed = true)
         }
     }
 
-    private suspend fun handle(app: Context, settings: Settings, result: Result<TurnResult>, typed: Boolean = false) {
+    private suspend fun handle(app: Context, settings: Settings, client: VoiceClient, result: Result<TurnResult>, typed: Boolean = false) {
         val r = result.getOrElse { e ->
-            error.value = if (e is VoiceError) e.message.orEmpty() else "Can't reach ${settings.serverUrl}: ${e.message}"
+            error.value = describe(e)
             phase.value = Phase.Idle
             return
         }
+        if (client.usedUrl.isNotEmpty()) settings.rememberGoodUrl(client.usedUrl)
+        lastTurnAt = System.currentTimeMillis()
         if (!typed) say(fromUser = true, text = r.transcript)
         say(fromUser = false, text = r.reply + (r.held?.let { "\n\nWaiting for a yes: $it" } ?: ""))
-        if (r.speaker.isNotEmpty() && settings.clipSpeaker.isEmpty()) settings.clipSpeaker = r.speaker
-        if (r.conversationId.isNotEmpty()) { conversationId = r.conversationId; conversationAt = System.currentTimeMillis() }
+        if (r.speaker.isNotEmpty()) {
+            if (settings.clipSpeaker.isEmpty()) settings.clipSpeaker = r.speaker
+            if (settings.speakerName.isEmpty()) { settings.speakerName = r.speaker; speaker.value = settings.speakerName }
+        }
+        if (r.conversationId.isNotEmpty()) conversationId = r.conversationId
         r.wav?.let { phase.value = Phase.Speaking; play(app, it) }
         phase.value = Phase.Idle
         val asks = r.reply.trimEnd().endsWith("?") || r.held != null
         if (asks && settings.listenAfterQuestion && !settings.listeningPaused) listen(app)
+    }
+
+    /** Plain-language errors: the likely fix, not the exception. */
+    fun describe(e: Throwable): String = when (e) {
+        is Unreachable -> "Can't reach the server. Away from home? Check that Tailscale is on."
+        is VoiceError -> e.message.orEmpty()
+        is java.net.SocketTimeoutException -> "The server took too long to answer. Try again."
+        else -> "Something went wrong: ${e.message}"
     }
 
     private fun beep() {

@@ -12,7 +12,10 @@ class Settings(context: Context) {
 
     var token: String
         get() = prefs.getString("token", "") ?: ""
-        set(v) = prefs.edit().putString("token", v.trim()).apply()
+        set(v) {
+            if (v.trim() != token) prefs.edit().remove("speaker_name").apply() // a new token may be someone else
+            prefs.edit().putString("token", v.trim()).apply()
+        }
 
     /** Optional Cloudflare Access service token, for a server published through a Cloudflare tunnel. */
     var cfClientId: String
@@ -23,7 +26,38 @@ class Settings(context: Context) {
         get() = prefs.getString("cf_client_secret", "") ?: ""
         set(v) = prefs.edit().putString("cf_client_secret", v.trim()).apply()
 
-    fun client() = VoiceClient(serverUrl, token, cfClientId, cfClientSecret)
+    /**
+     * Optional second address, tried when the first can't be reached (no route, timeout). Typical pair: the
+     * Tailscale address first (works at home and away while Tailscale is on), the LAN address second.
+     */
+    var fallbackUrl: String
+        get() = prefs.getString("fallback_url", "") ?: ""
+        set(v) = prefs.edit().putString("fallback_url", v.trim().trimEnd('/')).apply()
+
+    /** The addresses to try, the one that last worked first. */
+    val serverUrls: List<String>
+        get() {
+            val all = listOf(serverUrl, fallbackUrl).filter { it.isNotEmpty() }.distinct()
+            val last = prefs.getString("last_good_url", "") ?: ""
+            return if (last in all) listOf(last) + (all - last) else all
+        }
+
+    fun rememberGoodUrl(url: String) = prefs.edit().putString("last_good_url", url).apply()
+
+    fun client() = VoiceClient(serverUrls, token, cfClientId, cfClientSecret)
+
+    /**
+     * Minutes without a turn after which the next turn starts a fresh conversation and the old thread is cleared.
+     * The server keeps conversations for its own session_ttl_s; set that at least this long (1800 s covers all).
+     */
+    var sessionMinutes: Int
+        get() = prefs.getInt("session_minutes", 5)
+        set(v) = prefs.edit().putInt("session_minutes", v).apply()
+
+    /** Who the server says this token belongs to (its `speaker`), learned from a connection test or a typed turn. */
+    var speakerName: String
+        get() = prefs.getString("speaker_name", "") ?: ""
+        set(v) = prefs.edit().putString("speaker_name", v.trim()).apply()
 
     /** Start listening as soon as the app (or the assistant gesture) opens it. */
     var listenOnOpen: Boolean

@@ -10,8 +10,17 @@ plays.
 ## Use
 
 1. Install from the F-Droid repo you publish it to, or the APK on the [releases](../../releases) page.
-2. Open it, tap **Settings**, enter the server (for example `http://10.0.0.2:8797`, or a tailnet address off the
-   LAN) and your speaker token (`VOICE_TOKEN_<NAME>` in the server's `secrets.env`). Nothing personal is built in.
+2. Open it and fill in **Settings > Connection**, or open a setup link (below). Nothing personal is built in.
+   - **Server address:** the server's Tailscale address (MagicDNS, e.g. `http://my-server.my-tailnet.ts.net:8797`),
+     which works at home and away as long as the Tailscale app is on and signed in on the phone.
+   - **Fallback address (v1.6, optional):** tried only when the first can't be connected to (no route, DNS failure,
+     5 s connect timeout), typically the LAN address (`http://<lan-ip>:8797`) for when Tailscale is off at home. A
+     turn is never sent twice: the fallback is used only if no connection was made. The address that last worked
+     is tried first next time.
+   - **Speaker token:** `VOICE_TOKEN_<NAME>` in the server's `secrets.env`. The token is how the server knows who
+     is speaking; the app shows the name once the server has told it (or the setup link named it).
+   - **Test connection (v1.6):** `GET /health` on the first address that answers, then an empty `POST /v1/turn`,
+     which the server rejects with 401 for an unknown token and 400 for a known one before running anything.
    For a server published through a Cloudflare tunnel behind **Cloudflare Access**, also enter a service token's
    `CF-Access-Client-Id` and `CF-Access-Client-Secret` (v1.2); the app then sends them on every request. Leave
    both empty on a LAN or tailnet.
@@ -31,12 +40,17 @@ plays.
   with listening paused, like **Talk** (`YossiWidget.kt`, `MainActivity.EXTRA_LISTEN`).
 - **Wake word switch (v1.5):** on the main screen. Off stops only the wake word service (no microphone service, no
   notification); turning it on also lifts a pause. The listening on/off above moved to the bottom of Settings; the tile and notification still set it.
-- **Chat thread (v1.5):** the whole conversation is shown as bubbles. It is cleared when the server would have
-  forgotten it (170 s after the last turn), on the next turn or the next time the app is opened by an intent. Kept in memory only.
-  A rotation, or reopening from Recents, no longer repeats the launch request.
-
-- **Follow-ups:** the app sends back `conversation_id` for 170 s, under the server's `session_ttl_s` (180 s), so
-  "and tomorrow?" works. **New conversation** drops it.
+- **Sessions (v1.6):** a conversation lasts while turns keep coming. After **Settings > Conversation > Start a new
+  conversation after** (2, 5, 10, 15 or 30 min of quiet; default 5) the thread is cleared and the next turn starts
+  a fresh conversation on the server, so a one-off request later in the day doesn't land in an old exchange. The
+  check runs when the app is opened or resumed, every 30 s while it is open, and at the start of each turn. The
+  server must keep conversations at least that long: set `session_ttl_s` to 1800 (the household server has since
+  2026-12-06; it was 180). The new-conversation icon in the top bar ends one by hand. Kept in memory only.
+  A rotation, or reopening from Recents, does not repeat the launch request.
+- **Follow-ups:** within a session the app sends back `conversation_id`, so "and tomorrow?" works.
+- **Setup link (v1.6):** `yossi://setup?server=<url>&fallback=<url>&token=<token>&name=<Name>` (also `cf_id`,
+  `cf_secret`; values URL-encoded). The app asks before replacing its settings. Handy for setting up another
+  person's phone over adb: `adb shell am start -a android.intent.action.VIEW -d '<link>'` (quote the link: `&`).
 - **Questions and confirmations:** when a reply ends in a question (canopy-voice reads a held action back and asks
   for a yes), the app listens again by itself. Switch this off in Settings.
 - **Typing:** the text box sends a `POST /v1/turn` with `speak: true`.
@@ -148,6 +162,7 @@ Distributed through F-Droid, so it asks for what it can use. Each has a Grant ro
 | Permission | Why |
 |---|---|
 | Microphone | turns and the wake word |
+| Local network (Android 17+) | reaching a server on a LAN address (`10.x`, `192.168.x`); Android 17 blocks it per app without this grant. Tailscale (`100.x`) addresses are not affected |
 | Notifications | the wake word service's status notification |
 | Display over other apps | lets a wake word bring Yossi's screen up from the background |
 | All files access | custom wake word folder anywhere on the phone |
